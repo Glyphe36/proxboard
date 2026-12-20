@@ -1,0 +1,6 @@
+/target
+/dist
+# Ne jamais versionner de secret
+*.pem
+*.key
+config.toml

@@ -1,0 +1,31 @@
+[package]
+name = "proxboard"
+version = "0.6.0"
+edition = "2024"
+description = "Tableau de bord natif et léger pour Proxmox VE (Windows)"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/Glyphe36/proxboard"
+authors = ["Jessy Robin"]
+keywords = ["proxmox", "homelab", "dashboard", "egui"]
+categories = ["gui", "visualization"]
+
+[dependencies]
+directories = "6.0.0"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "glow", "wayland", "x11"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+keyring = { version = "3", features = ["windows-native"] }
+open = "5.4.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "native-tls"] }
+rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+[target."cfg(windows)".build-dependencies]
+winresource = "0.1.34"

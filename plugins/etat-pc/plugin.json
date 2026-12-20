@@ -1,0 +1,28 @@
+{
+  "id": "etat-pc",
+  "nom": "État du PC",
+  "version": "1.0.0",
+  "auteur": "Proxboard",
+  "description": "Processeur, mémoire et disque de ce PC Windows.",
+  "icone": "windows-10",
+  "type": "powershell",
+  "script": "plugin.ps1",
+  "intervalle_s": 30,
+  "parametres": [
+    {
+      "cle": "disque",
+      "libelle": "Lecteur",
+      "type": "texte",
+      "defaut": "C:",
+      "requis": true,
+      "aide": "Lettre du lecteur à surveiller, ex. C:"
+    },
+    {
+      "cle": "seuil",
+      "libelle": "Seuil d'alerte (%)",
+      "type": "nombre",
+      "defaut": 90,
+      "aide": "Badge rouge au-delà de ce remplissage"
+    }
+  ]
+}
