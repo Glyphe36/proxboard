@@ -1,6 +1,8 @@
 ﻿# Compile Proxboard en release puis crée l'installeur dist\Proxboard-Setup-<version>.exe
 # Prérequis : Rust (rustup) et Inno Setup 6 :  winget install JRSoftware.InnoSetup
-# Lancer depuis la racine du projet :  .\installer\build-installer.ps1
+# Lancer depuis la racine du projet :
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
+# (ou, après Set-ExecutionPolicy -Scope CurrentUser RemoteSigned : .\installer\build-installer.ps1)
 
 $ErrorActionPreference = 'Stop'
 $racine = Split-Path -Parent $PSScriptRoot

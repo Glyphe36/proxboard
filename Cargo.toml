@@ -28,4 +28,5 @@ lto = true
 strip = true
 
 [target."cfg(windows)".build-dependencies]
+static_vcruntime = "3.0.0"
 winresource = "0.1.34"

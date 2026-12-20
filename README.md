@@ -28,7 +28,7 @@ application native (Rust + egui) : pas de serveur à installer, pas de navigateu
 1. Télécharger `Proxboard-Setup-x.y.z.exe` dans les [Releases](../../releases).
 2. Lancer l'installeur (pas besoin de droits administrateur : installation dans `%LOCALAPPDATA%\Programs\Proxboard`).
 
-Windows 10 ou 11, 64 bits.
+Windows 10 ou 11, 64 bits. Rien d'autre à installer : ni Rust, ni Redistribuable Visual C++ (le runtime est intégré à l'exécutable).
 
 ## Préparer Proxmox
 
@@ -126,8 +126,13 @@ cargo build --release   # target\release\proxboard.exe
 
 ```powershell
 winget install JRSoftware.InnoSetup
-.\installer\build-installer.ps1      # → dist\Proxboard-Setup-<version>.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
+# → dist\Proxboard-Setup-<version>.exe
 ```
+
+`-ExecutionPolicy Bypass` lève, pour cette commande seulement, le blocage des scripts
+PowerShell activé par défaut sous Windows. Pour autoriser durablement tes propres scripts :
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, puis `.\installer\build-installer.ps1`.
 
 La version vient de `Cargo.toml`. L'icône `assets/proxboard.ico` (facultative) est intégrée à
 l'exécutable et à l'installeur.
