@@ -65,9 +65,16 @@ fn main() -> eframe::Result {
     )
 }
 
-/// Icône de la fenêtre et de la barre des tâches, si le logo est un fichier local.
+/// Logo de Proxboard, intégré à l'exécutable.
+const LOGO: &[u8] = include_bytes!("../assets/proxboard-256.png");
+
+/// Icône de la fenêtre et de la barre des tâches : le logo choisi dans les
+/// Réglages s'il s'agit d'un fichier local, sinon celui de Proxboard.
 fn icone_fenetre(logo: &str) -> Option<egui::IconData> {
-    let img = image::open(logo.trim()).ok()?.to_rgba8();
+    let img = image::open(logo.trim())
+        .or_else(|_| image::load_from_memory(LOGO))
+        .ok()?
+        .to_rgba8();
     Some(egui::IconData {
         width: img.width(),
         height: img.height(),
@@ -148,6 +155,8 @@ struct App {
     icones: Icones,
     fond: Fond,
     opacite_appliquee: u8,
+    /// Logo de Proxboard (affiché quand aucun logo n'est réglé).
+    logo_defaut: Option<TextureHandle>,
     /// Machines dépliées (chevron) et leurs détails.
     deplies: HashSet<u32>,
     details: HashMap<u32, Result<DetailsInvite, String>>,
@@ -278,6 +287,10 @@ impl App {
                 attente: None,
             },
             opacite_appliquee: u8::MAX - 1,
+            logo_defaut: icones::decoder(LOGO).map(|img| {
+                cc.egui_ctx
+                    .load_texture("logo_proxboard", img, egui::TextureOptions::LINEAR)
+            }),
             deplies: HashSet::new(),
             details: HashMap::new(),
             suivis_envoyes: Vec::new(),
@@ -883,7 +896,13 @@ impl App {
             let s = self.apparence();
             (s.titre.clone(), s.logo.trim().to_string())
         };
-        let texture_logo = self.icones.obtenir(ui.ctx(), &logo);
+        let texture_logo = if logo.is_empty() {
+            self.logo_defaut.clone()
+        } else {
+            self.icones
+                .obtenir(ui.ctx(), &logo)
+                .or_else(|| self.logo_defaut.clone())
+        };
         ui.horizontal(|ui| {
             match texture_logo {
                 Some(t) => {

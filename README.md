@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/proxboard.png" width="112" alt="Logo de Proxboard"></p>
+
 # Proxboard
 
 **Tableau de bord natif et léger pour Proxmox VE, sous Windows.**
