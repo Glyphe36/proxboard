@@ -1,7 +1,9 @@
-﻿# Exemple de plugin pour Dashboard Proxmox : état de ce PC Windows.
+﻿# Exemple de plugin pour Proxboard (ancien format, commande manuelle) : état de ce PC Windows.
+# Préférer le paquet plugins\etat-pc\, détecté automatiquement par l'appli.
 # Dans l'appli : ＋ → Source « Commande / script » →
-#   powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\jessy\source\proxmox-dashboard\plugins\exemple-pc.ps1"
+#   powershell -NoProfile -ExecutionPolicy Bypass -File "<dossier de Proxboard>\plugins\exemple-pc.ps1"
 # Le script doit seulement écrire du JSON sur la sortie standard.
+# Format complet (manifeste, paramètres, éléments) : voir plugins\README.md.
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
