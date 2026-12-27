@@ -123,7 +123,7 @@ pub fn decoder(octets: &[u8]) -> Option<ColorImage> {
 /// Devine un nom d'icône dashboard-icons à partir du nom Proxmox.
 pub fn deviner(nom: &str, genre: &str) -> String {
     let n = nom.to_lowercase();
-    let table: [(&str, &str); 14] = [
+    let table: [(&str, &str); 21] = [
         ("immich", "immich"),
         ("pihole", "pi-hole"),
         ("pi-hole", "pi-hole"),
@@ -135,6 +135,13 @@ pub fn deviner(nom: &str, genre: &str) -> String {
         ("apache", "apache"),
         ("debian", "debian-linux"),
         ("ubuntu", "ubuntu-linux"),
+        ("raspberry", "raspberry-pi"),
+        ("synology", "synology"),
+        ("imprimante", "printer"),
+        ("routeur", "router"),
+        ("freebox", "router"),
+        ("livebox", "router"),
+        ("bbox", "router"),
         ("win", "windows-10"),
         ("wds", "windows-10"),
         ("rodc", "microsoft-active-directory"),

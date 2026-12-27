@@ -16,6 +16,75 @@ pub struct Config {
     /// Tuiles personnalisées alimentées par du JSON.
     #[serde(rename = "plugin")]
     pub plugins: Vec<Plugin>,
+    /// Appareils du réseau hors Proxmox (Raspberry Pi, NAS, box…).
+    #[serde(rename = "equipement")]
+    pub equipements: Vec<Equipement>,
+}
+
+pub const GROUPE_EQUIPEMENTS: &str = "Équipements externes";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Equipement {
+    /// Identifiant interne (unique).
+    pub id: u32,
+    pub nom: String,
+    pub description: String,
+    /// Même format que l'icône des machines. Vide = devinée à partir du nom.
+    pub icone: String,
+    pub groupe: String,
+    pub ordre: i32,
+    /// Adresse IP ou nom d'hôte.
+    pub hote: String,
+    /// Utilisateur SSH (sinon l'utilisateur par défaut).
+    pub ssh_utilisateur: String,
+    /// Port SSH (0 = 22).
+    pub ssh_port: u16,
+    /// Adresse MAC pour le réveil Wake-on-LAN (facultative).
+    pub mac: String,
+    /// Lire les mesures de Glances (processeur, mémoire, disque, température).
+    pub mesures: bool,
+    pub mesures_port: u16,
+    pub liens: Vec<Lien>,
+}
+
+impl Default for Equipement {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            nom: String::new(),
+            description: String::new(),
+            icone: String::new(),
+            groupe: GROUPE_EQUIPEMENTS.into(),
+            ordre: 0,
+            hote: String::new(),
+            ssh_utilisateur: String::new(),
+            ssh_port: 0,
+            mac: String::new(),
+            mesures: false,
+            mesures_port: crate::equipements::PORT_GLANCES,
+            liens: Vec::new(),
+        }
+    }
+}
+
+impl Equipement {
+    pub fn groupe(&self) -> &str {
+        if self.groupe.trim().is_empty() {
+            GROUPE_EQUIPEMENTS
+        } else {
+            &self.groupe
+        }
+    }
+
+    /// Nom affiché : le nom choisi, sinon l'adresse.
+    pub fn nom_affiche(&self) -> &str {
+        if self.nom.trim().is_empty() {
+            crate::equipements::hote_propre(&self.hote)
+        } else {
+            &self.nom
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +298,10 @@ impl Config {
         self.plugins.iter().map(|p| p.id).max().unwrap_or(0) + 1
     }
 
+    pub fn nouvel_id_equipement(&self) -> u32 {
+        self.equipements.iter().map(|e| e.id).max().unwrap_or(0) + 1
+    }
+
     pub fn machine(&self, vmid: u32) -> Option<&Machine> {
         self.machines.iter().find(|m| m.vmid == vmid)
     }
@@ -285,5 +358,42 @@ impl Config {
         let chemin = Self::chemin().with_extension("toml.bak");
         let texte = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(chemin, texte).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ancienne_config_sans_equipement() {
+        let c: Config = toml::from_str("[[machine]]\nvmid = 107\n").unwrap();
+        assert_eq!(c.machines.len(), 1);
+        assert!(c.equipements.is_empty());
+    }
+
+    #[test]
+    fn equipement_aller_retour() {
+        let c = Config {
+            equipements: vec![Equipement {
+                id: 1,
+                nom: "Raspberry Pi".into(),
+                hote: "192.168.1.20".into(),
+                mesures: true,
+                liens: vec![Lien {
+                    nom: "Web".into(),
+                    url: "http://192.168.1.20".into(),
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let toml = toml::to_string_pretty(&c).unwrap();
+        let relu: Config = toml::from_str(&toml).unwrap();
+        let e = &relu.equipements[0];
+        assert_eq!((e.id, e.nom.as_str(), e.mesures), (1, "Raspberry Pi", true));
+        assert_eq!(e.mesures_port, 61208);
+        assert_eq!(e.liens.len(), 1);
+        assert_eq!(relu.nouvel_id_equipement(), 2);
     }
 }

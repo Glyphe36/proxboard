@@ -34,6 +34,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 CloseApplications=yes
+; Demande à Windows de relire les icônes : sans cela, la barre des tâches peut
+; garder une icône blanche d'une version précédente.
+ChangesAssociations=yes
 #ifexist "..\assets\proxboard.ico"
 SetupIconFile=..\assets\proxboard.ico
 #endif

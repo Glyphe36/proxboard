@@ -2765,19 +2765,21 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "proxboard"
-version = "0.6.0"
+version = "0.7.1"
 dependencies = [
  "directories",
  "eframe",
  "image",
  "keyring",
  "open",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "serde",
  "serde_json",
  "static_vcruntime",
  "toml",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 

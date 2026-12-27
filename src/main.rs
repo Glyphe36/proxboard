@@ -6,7 +6,10 @@
 mod actions;
 mod api;
 mod config;
+mod equipements;
 mod icones;
+#[cfg(windows)]
+mod instance;
 mod paquets;
 mod plugins;
 mod secret;
@@ -16,13 +19,15 @@ mod wol;
 mod worker;
 
 use api::{Action, DetailsInvite, InfoNoeud, Ressource};
-use config::{Config, Lien, Machine, Plugin, Serveur, TYPES_WIDGET, Widget};
+use config::{Config, Equipement, Lien, Machine, Plugin, Serveur, TYPES_WIDGET, Widget};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, TextureHandle, pos2, vec2,
 };
 use icones::Icones;
 use paquets::Paquet;
 use plugins::Contenu;
+#[cfg(windows)]
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -38,6 +43,10 @@ const H_DEPLIE_GRAPHES: f32 = 104.0;
 const H_DEPLIE_ACTIONS: f32 = 40.0;
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    let Some(instance) = instance::Instance::ouvrir() else {
+        return Ok(());
+    };
     let config = Config::charger();
     let (titre, logo) = match &config {
         Ok(c) => (c.serveur.titre.clone(), c.serveur.logo.clone()),
@@ -61,7 +70,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Proxboard",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, config)))),
+        Box::new(move |cc| {
+            #[cfg(windows)]
+            if let Ok(RawWindowHandle::Win32(f)) = cc.window_handle().map(|h| h.as_raw()) {
+                instance.surveiller(f.hwnd.get());
+            }
+            Ok(Box::new(App::new(cc, config)))
+        }),
     )
 }
 
@@ -109,6 +124,7 @@ struct Confirmation {
 enum Cle {
     Machine(u32),
     Plugin(u32),
+    Equipement(u32),
 }
 
 /// Fenêtre « Modifier » : la machine et le secret du widget en cours de saisie.
@@ -126,6 +142,20 @@ enum Demande {
     Console,
     Modifier,
     BasculerMasque,
+}
+
+/// Ce que la touche Entrée ouvre dans la recherche.
+#[derive(Clone)]
+enum PremierResultat {
+    Machine(Ressource, Demande),
+    Equipement(Equipement),
+}
+
+/// Fenêtre d'édition d'un équipement externe.
+struct EditionEquipement {
+    equipement: Equipement,
+    /// Deuxième clic sur « Supprimer ».
+    confirmer: bool,
 }
 
 struct Fond {
@@ -174,7 +204,10 @@ struct App {
     latences: HashMap<u32, Option<u32>>,
     recherche: String,
     /// Action du premier résultat (Entrée dans la recherche).
-    premier_resultat: Option<(Ressource, Demande)>,
+    premier_resultat: Option<PremierResultat>,
+    /// Dernier état reçu de chaque équipement externe.
+    etats_equipements: HashMap<u32, equipements::Etat>,
+    edition_equipement: Option<EditionEquipement>,
     /// Glisser-déposer (mode édition) : tuile tenue, et zones des tuiles de cette image.
     glisse: Option<Cle>,
     zones: Vec<(Cle, Rect, String)>,
@@ -199,11 +232,12 @@ impl EditionPlugin {
     }
 }
 
-/// Une tuile de la grille : une machine Proxmox ou un plugin.
+/// Une tuile de la grille : une machine Proxmox, un plugin ou un équipement externe.
 #[derive(Clone)]
 enum Item {
     Machine(Ressource),
     Plugin(Plugin),
+    Equipement(Equipement),
 }
 
 fn connexion(cfg: &Config) -> Connexion {
@@ -241,6 +275,7 @@ fn connexion(cfg: &Config) -> Connexion {
         } else {
             Vec::new()
         },
+        equipements: cfg.equipements.clone(),
         plugins: {
             let paquets = paquets::scanner(&paquets::dossier(&s.dossier_plugins));
             cfg.plugins
@@ -303,6 +338,8 @@ impl App {
             latences: HashMap::new(),
             recherche: String::new(),
             premier_resultat: None,
+            etats_equipements: HashMap::new(),
+            edition_equipement: None,
             glisse: None,
             zones: Vec::new(),
         }
@@ -377,6 +414,9 @@ impl App {
                 }
                 Evenement::Plugin(id, c) => {
                     self.contenus.insert(id, c);
+                }
+                Evenement::Equipement(id, etat) => {
+                    self.etats_equipements.insert(id, etat);
                 }
                 Evenement::Injoignable => self.injoignable = true,
                 Evenement::Latence(vmid, l) => {
@@ -713,6 +753,11 @@ impl App {
                 liste.push((p.ordre, p.id, Cle::Plugin(p.id)));
             }
         }
+        for e in &self.cfg.equipements {
+            if e.groupe() == groupe || Cle::Equipement(e.id) == source {
+                liste.push((e.ordre, e.id, Cle::Equipement(e.id)));
+            }
+        }
         liste.sort_by_key(|(o, id, _)| (*o, *id));
         // On renumérote à partir du plus petit ordre du groupe, pour que le
         // groupe garde sa place par rapport aux autres.
@@ -744,6 +789,14 @@ impl App {
                         p.ordre = ordre;
                         if *c == source {
                             p.groupe = groupe.clone();
+                        }
+                    }
+                }
+                Cle::Equipement(id) => {
+                    if let Some(e) = self.cfg.equipements.iter_mut().find(|e| e.id == *id) {
+                        e.ordre = ordre;
+                        if *c == source {
+                            e.groupe = groupe.clone();
                         }
                     }
                 }
@@ -921,11 +974,20 @@ impl App {
                 if bouton_discret(ui, "⚙", "Réglages").clicked() {
                     self.reglages = Some((self.cfg.serveur.clone(), String::new()));
                 }
-                if bouton_discret(ui, "＋", "Ajouter un plugin").clicked() {
-                    self.paquets =
-                        paquets::scanner(&paquets::dossier(&self.cfg.serveur.dossier_plugins));
-                    self.catalogue = true;
-                }
+                let plus = bouton_discret(ui, "＋", "Ajouter un équipement ou un plugin");
+                egui::Popup::menu(&plus).show(|ui| {
+                    if ui.button("🖥  Équipement externe…").clicked() {
+                        self.edition_equipement = Some(EditionEquipement {
+                            equipement: Equipement::default(),
+                            confirmer: false,
+                        });
+                    }
+                    if ui.button("🔌  Plugin…").clicked() {
+                        self.paquets =
+                            paquets::scanner(&paquets::dossier(&self.cfg.serveur.dossier_plugins));
+                        self.catalogue = true;
+                    }
+                });
                 let titre = if self.mode_edition {
                     "✏ Terminer"
                 } else {
@@ -969,9 +1031,12 @@ impl App {
                 }
                 if rep.lost_focus()
                     && entree
-                    && let Some((r, d)) = self.premier_resultat.clone()
+                    && let Some(premier) = self.premier_resultat.clone()
                 {
-                    self.executer(&r, d);
+                    match premier {
+                        PremierResultat::Machine(r, d) => self.executer(&r, d),
+                        PremierResultat::Equipement(e) => self.ouvrir_equipement(&e),
+                    }
                 }
             });
         });
@@ -1202,11 +1267,12 @@ impl App {
     // ================= Grille des machines =================
 
     fn sections(&mut self, ui: &mut egui::Ui) {
-        // Machines visibles, triées.
+        // Machines visibles, triées. Serveur éteint : seuls les équipements externes restent.
+        let serveur_ok = !self.injoignable;
         let mut invites: Vec<Ressource> = self
             .ressources
             .iter()
-            .filter(|r| r.est_invite())
+            .filter(|r| serveur_ok && r.est_invite())
             .filter(|r| self.mode_edition || !self.machine(r.vmid.unwrap_or(0)).masque)
             .filter(|r| {
                 let m = self.machine(r.vmid.unwrap_or(0));
@@ -1235,13 +1301,26 @@ impl App {
                     .first()
                     .map(|l| Demande::Lien(l.url.clone()))
                     .unwrap_or(Demande::Ssh);
-                (r.clone(), d)
+                PremierResultat::Machine(r.clone(), d)
             })
         };
+        let equipements: Vec<Equipement> = self
+            .cfg
+            .equipements
+            .iter()
+            .filter(|e| self.correspond(&[e.nom_affiche(), &e.description, e.groupe(), &e.hote]))
+            .cloned()
+            .collect();
+        if self.premier_resultat.is_none() && !self.recherche.trim().is_empty() {
+            self.premier_resultat = equipements
+                .first()
+                .cloned()
+                .map(PremierResultat::Equipement);
+        }
         let (en_ligne, hors_ligne): (Vec<Ressource>, Vec<Ressource>) =
             invites.into_iter().partition(|r| r.en_marche());
 
-        // Machines allumées + plugins, rangés par groupe.
+        // Machines allumées, plugins et équipements, rangés par groupe.
         let mut items: Vec<(i32, String, Item)> = en_ligne
             .into_iter()
             .map(|r| {
@@ -1258,9 +1337,12 @@ impl App {
             } else {
                 p.groupe.clone()
             };
-            if self.correspond(&[&p.nom, &g]) {
+            if serveur_ok && self.correspond(&[&p.nom, &g]) {
                 items.push((p.ordre, g, Item::Plugin(p.clone())));
             }
+        }
+        for e in equipements {
+            items.push((e.ordre, e.groupe().to_string(), Item::Equipement(e)));
         }
         items.sort_by_key(|(ordre, _, _)| *ordre);
 
@@ -1306,6 +1388,14 @@ impl App {
                     + match self.contenus.get(&p.id) {
                         Some(Ok(c)) => plugins::hauteur(c),
                         _ => 40.0,
+                    }
+            }
+            Item::Equipement(e) => {
+                H_ENTETE_TUILE
+                    + match self.etats_equipements.get(&e.id).map(|s| &s.mesures) {
+                        Some(Some(Ok(_))) => 2.0 * H_RANGEE_STATS + 6.0,
+                        Some(Some(Err(_))) => H_RANGEE_STATS,
+                        _ => 0.0,
                     }
             }
             Item::Machine(r) => {
@@ -1381,6 +1471,7 @@ impl App {
         match item {
             Item::Machine(r) => self.tuile(ui, rect, r),
             Item::Plugin(p) => self.tuile_plugin(ui, rect, p),
+            Item::Equipement(e) => self.tuile_equipement(ui, rect, e),
         }
     }
 
@@ -2024,6 +2115,364 @@ impl App {
             _ => {}
         }
         self.marquer_glisser(&painter, rect, Cle::Plugin(p.id), ui.ctx());
+    }
+
+    // ================= Équipements externes =================
+
+    /// Clic sur la tuile : premier lien, sinon SSH.
+    fn ouvrir_equipement(&mut self, e: &Equipement) {
+        match e.liens.iter().find(|l| !l.url.trim().is_empty()) {
+            Some(l) => {
+                let r = actions::ouvrir_lien(l.url.trim());
+                self.resultat(r);
+            }
+            None => self.ssh_equipement(e),
+        }
+    }
+
+    fn ssh_equipement(&mut self, e: &Equipement) {
+        if !equipements::hote_valide(&e.hote) {
+            self.message(format!("Adresse invalide pour {}", e.nom_affiche()));
+            return;
+        }
+        let utilisateur = if e.ssh_utilisateur.trim().is_empty() {
+            &self.cfg.serveur.ssh_utilisateur_defaut
+        } else {
+            &e.ssh_utilisateur
+        };
+        let r = actions::ouvrir_ssh(
+            utilisateur.trim(),
+            equipements::hote_propre(&e.hote),
+            e.ssh_port,
+        );
+        self.resultat(r);
+    }
+
+    fn tuile_equipement(&mut self, ui: &mut egui::Ui, rect: Rect, e: &Equipement) {
+        let accent = self.accent();
+        let nom = e.nom_affiche().to_string();
+        let sens = if self.mode_edition {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let rep = ui
+            .interact(rect, ui.make_persistent_id(("equipement", e.id)), sens)
+            .on_hover_cursor(if self.mode_edition {
+                egui::CursorIcon::Grab
+            } else {
+                egui::CursorIcon::PointingHand
+            });
+        let cle = Cle::Equipement(e.id);
+        self.zones.push((cle, rect, e.groupe().to_string()));
+        if rep.drag_started() {
+            self.glisse = Some(cle);
+        }
+
+        let etat = self.etats_equipements.get(&e.id).cloned();
+        let eteint = etat.as_ref().is_some_and(|s| !s.en_ligne);
+        let painter = ui.painter_at(rect);
+        let mut fill = fond_tuile(rep.hovered());
+        if eteint {
+            fill = fill.gamma_multiply(0.75);
+        }
+        panneau(&painter, rect, fill);
+
+        let icone = if e.icone.trim().is_empty() {
+            icones::deviner(&nom, "")
+        } else {
+            e.icone.trim().to_string()
+        };
+        let zone_icone = Rect::from_min_size(rect.left_top() + vec2(12.0, 13.0), vec2(32.0, 32.0));
+        self.dessiner_icone(ui, &painter, zone_icone, &icone, &nom, !eteint);
+
+        let (etiquette, couleur) = match &etat {
+            None => ("…", TEXTE_FAIBLE),
+            Some(s) if s.en_ligne => ("EN LIGNE", VERT),
+            Some(_) => ("HORS LIGNE", ROUGE),
+        };
+        let badge = dessiner_badge(&painter, rect, etiquette, couleur);
+        texte(
+            &painter,
+            rect.left_top() + vec2(54.0, 13.0),
+            Align2::LEFT_TOP,
+            &nom,
+            15.0,
+            TEXTE,
+            rect.width() - 66.0 - badge.width(),
+        );
+        let description = if e.description.trim().is_empty() {
+            equipements::hote_propre(&e.hote)
+        } else {
+            &e.description
+        };
+        texte(
+            &painter,
+            rect.left_top() + vec2(54.0, 33.0),
+            Align2::LEFT_TOP,
+            description,
+            12.0,
+            TEXTE_DOUX,
+            rect.width() - 66.0,
+        );
+
+        let y = rect.top() + H_ENTETE_TUILE;
+        match etat.and_then(|s| s.mesures) {
+            Some(Ok(m)) => {
+                let barre = |libelle, v: Option<f64>| match v {
+                    Some(v) => (libelle, Some((v / 100.0) as f32), format!("{v:.1}%")),
+                    None => (libelle, None, "—".to_string()),
+                };
+                let barres = [
+                    barre("CPU", m.cpu),
+                    barre("RAM", m.memoire),
+                    barre("Disque", m.disque),
+                ];
+                rangee_barres(&painter, rect, y, &barres, accent);
+                let ou_tiret = |t: Option<String>| t.unwrap_or_else(|| "—".into());
+                let cases = [
+                    (
+                        ou_tiret(m.temperature.map(|t| format!("{t:.0} °C"))),
+                        "TEMPÉRATURE".to_string(),
+                    ),
+                    (ou_tiret(m.uptime_s.map(duree)), "ALLUMÉ DEPUIS".into()),
+                    (
+                        ou_tiret(m.charge.map(|c| format!("{c:.2}"))),
+                        "CHARGE".into(),
+                    ),
+                ];
+                rangee_cases(&painter, rect, y + H_RANGEE_STATS + 6.0, &cases);
+            }
+            Some(Err(err)) => {
+                rangee_cases(&painter, rect, y, &[(format!("⚠ {err}"), "MESURES".into())]);
+            }
+            None => {}
+        }
+
+        let a_un_lien = e.liens.iter().any(|l| !l.url.trim().is_empty());
+        let rep = rep.on_hover_text(format!(
+            "{}\nClic droit : actions",
+            if self.mode_edition {
+                "Clic : modifier"
+            } else if a_un_lien {
+                "Clic : ouvrir le lien"
+            } else {
+                "Clic : SSH"
+            }
+        ));
+        let (mut ouvrir, mut ssh, mut reveiller, mut modifier) = (false, false, false, false);
+        let mut lien = None;
+        if rep.clicked() {
+            if self.mode_edition {
+                modifier = true;
+            } else {
+                ouvrir = true;
+            }
+        }
+        rep.context_menu(|ui| {
+            ui.label(RichText::new(&nom).strong());
+            ui.separator();
+            for l in e.liens.iter().filter(|l| !l.url.trim().is_empty()) {
+                let titre = if l.nom.is_empty() { &l.url } else { &l.nom };
+                if ui.button(format!("🔗  {titre}")).clicked() {
+                    lien = Some(l.url.trim().to_string());
+                }
+            }
+            if ui.button("⌨  SSH").clicked() {
+                ssh = true;
+            }
+            if !e.mac.trim().is_empty() && ui.button("⚡  Réveiller").clicked() {
+                reveiller = true;
+            }
+            ui.separator();
+            if ui.button("⟳  Rafraîchir").clicked() {
+                let _ = self.tx.send(Commande::RafraichirEquipement(e.id));
+            }
+            if ui.button("✏  Modifier…").clicked() {
+                modifier = true;
+            }
+        });
+        if let Some(url) = lien {
+            let r = actions::ouvrir_lien(&url);
+            self.resultat(r);
+        } else if ouvrir {
+            self.ouvrir_equipement(e);
+        } else if ssh {
+            self.ssh_equipement(e);
+        } else if reveiller {
+            match wol::reveiller(&e.mac, &self.cfg.serveur.broadcast_wol) {
+                Ok(()) => self.message(format!("Paquet Wake-on-LAN envoyé à {nom}")),
+                Err(err) => self.erreur = Some(format!("Réveil de {nom} : {err}")),
+            }
+        } else if modifier {
+            self.edition_equipement = Some(EditionEquipement {
+                equipement: e.clone(),
+                confirmer: false,
+            });
+        }
+        self.marquer_glisser(&painter, rect, cle, ui.ctx());
+    }
+
+    fn fenetre_equipement(&mut self, ctx: &egui::Context) {
+        let Some(ed) = &mut self.edition_equipement else {
+            return;
+        };
+        let (mut fermer, mut enregistrer, mut supprimer) = (false, false, false);
+        let ssh_defaut = &self.cfg.serveur.ssh_utilisateur_defaut;
+        let e = &mut ed.equipement;
+        let nouveau = e.id == 0;
+        egui::Window::new(if nouveau {
+            "Ajouter un équipement externe"
+        } else {
+            "Modifier l'équipement"
+        })
+        .id(egui::Id::unique("fenetre_equipement"))
+        .vscroll(true)
+        .default_height((ctx.content_rect().height() - 120.0).min(604.0))
+        .max_height(ctx.content_rect().height() - 120.0)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(cadre_fenetre(ctx))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
+            ui.set_min_width(560.0);
+            if nouveau {
+                ui.label(
+                    RichText::new("Un appareil du réseau que Proxmox ne gère pas : Raspberry Pi, NAS, box…")
+                        .color(TEXTE_DOUX),
+                );
+            }
+            egui::Grid::new("equipement")
+                .num_columns(2)
+                .min_col_width(140.0)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| {
+                    let champ = |ui: &mut egui::Ui, libelle: &str, v: &mut String, aide: &str| {
+                        ui.label(libelle);
+                        ui.add(egui::TextEdit::singleline(v).desired_width(380.0).hint_text(aide));
+                        ui.end_row();
+                    };
+                    champ(ui, "Nom", &mut e.nom, "Raspberry Pi");
+                    champ(ui, "Adresse IP ou nom *", &mut e.hote, "192.168.1.x ou raspberrypi.local");
+                    champ(ui, "Description", &mut e.description, "vide = l'adresse");
+                    ui.label("Icône");
+                    champ_fichier(
+                        ui,
+                        &mut e.icone,
+                        "vide = devinée d'après le nom",
+                        &[("Images", &["png", "jpg", "jpeg", "webp"])],
+                    );
+                    ui.end_row();
+                    champ(ui, "Groupe", &mut e.groupe, config::GROUPE_EQUIPEMENTS);
+                    champ(
+                        ui,
+                        "Utilisateur SSH",
+                        &mut e.ssh_utilisateur,
+                        &format!("par défaut : {ssh_defaut}"),
+                    );
+                    ui.label("Port SSH");
+                    ui.add(egui::DragValue::new(&mut e.ssh_port).range(0..=65535))
+                        .on_hover_text("0 = port 22");
+                    ui.end_row();
+                    champ(
+                        ui,
+                        "Adresse MAC",
+                        &mut e.mac,
+                        "facultatif, pour le réveil Wake-on-LAN",
+                    );
+                });
+
+            ui.separator();
+            ui.checkbox(&mut e.mesures, "Afficher processeur, mémoire, disque et température");
+            if e.mesures {
+                ui.horizontal(|ui| {
+                    ui.label("Port de Glances");
+                    ui.add(egui::DragValue::new(&mut e.mesures_port).range(1..=65535));
+                });
+                ui.label(
+                    RichText::new("Glances doit être installé sur l'appareil : voir « Équipements externes » dans le README.")
+                        .weak()
+                        .size(11.5),
+                );
+            }
+
+            ui.separator();
+            ui.label(RichText::new("Liens").strong());
+            ui.label(RichText::new("Le premier lien s'ouvre au clic sur la tuile ; sans lien, le clic ouvre SSH.").weak());
+            let mut a_supprimer = None;
+            for (i, l) in e.liens.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut l.nom).hint_text("Nom").desired_width(120.0));
+                    ui.add(egui::TextEdit::singleline(&mut l.url).hint_text("http://…").desired_width(340.0));
+                    if ui.button("🗑").clicked() {
+                        a_supprimer = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = a_supprimer {
+                e.liens.remove(i);
+            }
+            if ui.button("➕ Ajouter un lien").clicked() {
+                e.liens.push(Lien::default());
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let valide = equipements::hote_valide(&e.hote);
+                if ui
+                    .add_enabled(valide, egui::Button::new("Enregistrer"))
+                    .on_disabled_hover_text("Indique d'abord une adresse valide")
+                    .clicked()
+                {
+                    enregistrer = true;
+                }
+                if ui.button("Annuler").clicked() {
+                    fermer = true;
+                }
+                if !nouveau {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let texte = if ed.confirmer {
+                            "Confirmer la suppression"
+                        } else {
+                            "🗑 Supprimer"
+                        };
+                        if ui.button(RichText::new(texte).color(ORANGE)).clicked() {
+                            if ed.confirmer {
+                                supprimer = true;
+                            } else {
+                                ed.confirmer = true;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        if !(enregistrer || supprimer || fermer) {
+            return;
+        }
+        let Some(EditionEquipement {
+            equipement: mut e, ..
+        }) = self.edition_equipement.take()
+        else {
+            return;
+        };
+        if enregistrer {
+            if e.id == 0 {
+                e.id = self.cfg.nouvel_id_equipement();
+                self.cfg.equipements.push(e.clone());
+            } else if let Some(x) = self.cfg.equipements.iter_mut().find(|x| x.id == e.id) {
+                *x = e.clone();
+            }
+        } else if supprimer {
+            self.cfg.equipements.retain(|x| x.id != e.id);
+            self.message(format!("« {} » supprimé", e.nom_affiche()));
+        } else {
+            return;
+        }
+        self.etats_equipements.remove(&e.id);
+        self.enregistrer_config();
+        self.reconfigurer();
     }
 
     // ================= Fenêtres =================
@@ -2863,6 +3312,7 @@ impl eframe::App for App {
                             ui.add_space(14.0);
                             if self.injoignable {
                                 self.ecran_eteint(ui);
+                                self.sections(ui);
                             } else {
                                 self.bandeau(ui);
                                 self.sections(ui);
@@ -2876,6 +3326,7 @@ impl eframe::App for App {
         self.fenetre_machine(&ctx);
         self.fenetre_catalogue(&ctx);
         self.fenetre_plugin(&ctx);
+        self.fenetre_equipement(&ctx);
         self.mettre_a_jour_suivis();
         self.fin_glisser(&ctx);
 

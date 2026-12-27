@@ -19,6 +19,7 @@ application native (Rust + egui) : pas de serveur à installer, pas de navigateu
 - **Actions** : clic gauche = ouvrir le service (sinon SSH) ; clic droit = démarrer, arrêter, redémarrer, SSH, console noVNC.
 - **Garde-fous** : confirmation pour les machines critiques, alerte (ou blocage) si la RAM manque avant un démarrage.
 - **Serveur éteint** : écran dédié avec réveil **Wake-on-LAN** ; extinction / redémarrage du nœud.
+- **Équipements externes** : Raspberry Pi, NAS, box… affichés à côté des machines Proxmox, avec leur état et leurs mesures ([détails](#équipements-externes)).
 - **Widgets de services** : Immich, Pi-hole v6.
 - **Plugins** : tuiles personnalisées en PowerShell ou par URL, avec formulaire de paramètres ([format](plugins/README.md)).
 - **Personnalisation** : titre, logo, fond d'image avec flou, couleur d'accent, glisser-déposer des tuiles, recherche (Ctrl+F).
@@ -82,10 +83,48 @@ et Wake-on-LAN activé dans le BIOS.
 | Rechercher | Ctrl+F, Entrée ouvre le premier résultat, Échap efface |
 | Rafraîchir | Ctrl+R |
 | Éteindre / redémarrer le nœud | Clic droit sur le bloc du nœud |
-| Ajouter un plugin | ＋ |
+| Ajouter un équipement externe ou un plugin | ＋ |
 
 Les icônes viennent de la bibliothèque [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
 (nom à indiquer dans Modifier → Icône), d'une URL ou d'un fichier local.
+
+### Équipements externes
+
+Pour afficher un appareil que Proxmox ne gère pas (Raspberry Pi, NAS, box…) :
+**＋ → Équipement externe…**, puis son nom et son adresse IP. Rien à installer dessus :
+la tuile indique s'il est **en ligne** ou **hors ligne**, et un clic ouvre son premier lien, sinon SSH.
+Ces tuiles restent visibles quand le serveur Proxmox est éteint.
+
+Pour voir aussi le processeur, la mémoire, le disque et la température, il faut
+[Glances](https://github.com/nicolargo/glances) sur l'appareil. Sur un Raspberry Pi, avec
+l'utilisateur habituel (pas root) :
+
+```bash
+sudo apt update
+sudo apt install -y glances python3-bottle python3-fastapi python3-uvicorn python3-jinja2
+sudo tee /etc/systemd/system/glances-web.service >/dev/null <<EOF
+[Unit]
+Description=Glances pour Proxboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$USER
+ExecStart=/usr/bin/glances -w --disable-webui -B 0.0.0.0 -p 61208
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now glances-web
+```
+
+Puis, dans Proxboard : clic droit sur la tuile → **Modifier…** → cocher
+**Afficher processeur, mémoire, disque et température**.
+
+> ⚠ Glances répond sans mot de passe à tout le réseau local (y compris la liste des processus) :
+> n'ouvre jamais le port 61208 sur Internet. Pour tout enlever : `sudo systemctl disable --now glances-web`.
 
 ### Widgets de services
 
@@ -149,6 +188,7 @@ l'exécutable et à l'installeur.
 | `src/config.rs` | Configuration (`config.toml`), export / import |
 | `src/secret.rs` | Secrets dans le Gestionnaire d'identification Windows |
 | `src/theme.rs` | Couleurs et dessin (barres, anneaux, courbes) |
+| `src/equipements.rs` | Équipements externes : état et mesures Glances |
 | `src/icones.rs` | Téléchargement et cache des icônes |
 | `src/widgets.rs` | Widgets Immich et Pi-hole |
 | `src/plugins.rs` | Exécution et rendu des plugins |
@@ -173,7 +213,8 @@ Toute contribution est publiée sous ces deux licences, sauf mention contraire.
 **Proxboard** is a lightweight native Windows dashboard for Proxmox VE (Rust + egui), inspired by
 Homepage: node, storage and network gauges; a tile per VM/container with CPU/RAM/disk bars;
 start/stop/reboot, SSH and noVNC console; Wake-on-LAN for a sleeping node; a memory guard
-before starting a VM; Immich and Pi-hole widgets; and JSON plugins written in PowerShell or
+before starting a VM; tiles for devices outside Proxmox (Raspberry Pi, NAS…) with optional Glances metrics;
+Immich and Pi-hole widgets; and JSON plugins written in PowerShell or
 served over HTTP. The interface is currently in French. Install it from the Releases page, create a
 restricted API token (see *Préparer Proxmox* above) and fill in **⚙ Réglages**.
 Licensed under MIT or Apache-2.0.

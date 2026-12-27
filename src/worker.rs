@@ -2,6 +2,8 @@
 //! bloquer l'interface.
 
 use crate::api::{Action, Client, DetailsInvite, INJOIGNABLE, InfoNoeud, Ressource};
+use crate::config::Equipement;
+use crate::equipements::{Etat, Surveillance};
 use crate::plugins::{self, Contenu};
 use crate::widgets::{ConfigWidget, Stats, Widgets};
 use std::collections::{HashMap, HashSet};
@@ -26,6 +28,7 @@ pub struct Connexion {
     pub plugins: Vec<ExecPlugin>,
     /// (vmid, URL) des services dont on mesure le temps de réponse ; vide = désactivé.
     pub sondes: Vec<(u32, String)>,
+    pub equipements: Vec<Equipement>,
 }
 
 #[derive(Clone)]
@@ -47,6 +50,7 @@ pub enum Commande {
     /// Machines dépliées dont il faut lire les détails : (genre, vmid).
     Suivre(Vec<(String, u32)>),
     RafraichirPlugin(u32),
+    RafraichirEquipement(u32),
     /// `shutdown` ou `reboot` du nœud.
     AlimentationNoeud(String),
 }
@@ -57,6 +61,7 @@ pub enum Evenement {
     Widget(u32, Result<Stats, String>),
     Details(u32, Result<DetailsInvite, String>),
     Plugin(u32, Result<Contenu, String>),
+    Equipement(u32, Etat),
     /// Temps de réponse en ms, ou `None` si le service ne répond pas.
     Latence(u32, Option<u32>),
     /// Le serveur ne répond pas (éteint ?).
@@ -79,6 +84,7 @@ pub fn lancer(
         let mut config_widgets = connexion.widgets;
         let mut config_plugins = connexion.plugins;
         let mut sondes = connexion.sondes;
+        let mut equipements = Surveillance::new(connexion.equipements);
         let mut prochaine_latence = Instant::now();
         let sondes_en_cours = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut suivis: Vec<(String, u32)> = Vec::new();
@@ -89,8 +95,8 @@ pub fn lancer(
         let en_cours: Arc<Mutex<HashSet<u32>>> = Arc::default();
 
         loop {
-            // Réveil au plus tôt : Proxmox ou un plugin.
-            let mut echeance = prochain;
+            // Réveil au plus tôt : Proxmox, un équipement ou un plugin.
+            let mut echeance = equipements.echeance().map_or(prochain, |t| t.min(prochain));
             for p in &config_plugins {
                 let t = *prochains_plugins.get(&p.id).unwrap_or(&Instant::now());
                 echeance = echeance.min(t);
@@ -101,6 +107,7 @@ pub fn lancer(
                     rafraichir_proxmox = true;
                     prochain_widgets = Instant::now();
                     prochains_plugins.clear();
+                    equipements.tout_relire();
                 }
                 Err(RecvTimeoutError::Timeout) => rafraichir_proxmox = Instant::now() >= prochain,
                 Ok(Commande::Reconfigurer(c)) => {
@@ -109,6 +116,7 @@ pub fn lancer(
                     config_widgets = c.widgets;
                     config_plugins = c.plugins;
                     sondes = c.sondes;
+                    equipements.configurer(c.equipements);
                     prochaine_latence = Instant::now();
                     prochain_widgets = Instant::now();
                     prochains_plugins.clear();
@@ -121,6 +129,7 @@ pub fn lancer(
                 Ok(Commande::RafraichirPlugin(id)) => {
                     prochains_plugins.remove(&id);
                 }
+                Ok(Commande::RafraichirEquipement(id)) => equipements.relire(id),
                 Ok(Commande::AlimentationNoeud(commande)) => {
                     if let Some(cl) = &client {
                         let verbe = if commande == "reboot" {
@@ -189,6 +198,8 @@ pub fn lancer(
                     repeindre();
                 });
             }
+
+            equipements.lancer_dus(&tx_evt, &repeindre);
 
             if rafraichir_proxmox {
                 if let Some(cl) = &client {
